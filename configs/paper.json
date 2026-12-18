@@ -1,0 +1,23 @@
+{
+  "size": 256,
+  "patch": 16,
+  "width": 384,
+  "heads": 6,
+  "layers": 12,
+  "base": 32,
+  "steps": 1000,
+  "ddim": 50,
+  "ratio": 0.25,
+  "protection": 2.0,
+  "mu": 0.1,
+  "eps": 1e-06,
+  "eta0": 1.0,
+  "eta": 1.0,
+  "lc": 1.0,
+  "lb": 1.0,
+  "mode": "gain",
+  "sensitivity": "tss",
+  "intensity": "linear",
+  "scale": 1.0,
+  "cutoff": 5.0
+}

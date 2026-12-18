@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.ruff_cache/
+build/
+dist/
+data/
+runs/
+demo_data/
+demo_run/
+*.pt
+*.npz
+.DS_Store
