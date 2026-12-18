@@ -6,7 +6,6 @@ PGCSM reconstructs a 3D attenuation field from two calibrated cone-beam projecti
 
 [Data format](docs/data.md) · [Model and experiments](docs/experiments.md) · [Tests](tests/)
 
-This repository provides an independent PyTorch implementation of the manuscript. It includes synthetic phantoms for testing. Real scans, pretrained weights and the original object splits are unavailable here.
 
 ## Installation
 
