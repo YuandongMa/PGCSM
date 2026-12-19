@@ -4,7 +4,7 @@
 
 Store one NumPy archive per object in `data/train`, `data/val` or `data/test`. Use a unique file stem across all splits. Keep all scans, crops and renderings derived from one source volume together. The loader detects duplicate stems but cannot identify renamed derivatives.
 
-The manuscript uses 10/2/3 X3D objects, reserves one fifth of DuaVXR for testing and trains separately on Walnut with one fixed source trajectory. Record the actual object IDs and acquisition geometry alongside each experiment.
+Reserve one fifth of DuaVXR objects for testing and draw the validation subset from the remainder. Keep all scans from one LIDC-IDRI patient together. Train separately on Walnut with a fixed source trajectory and group the data by walnut. Record the actual split IDs, exclusions and acquisition geometry alongside each experiment.
 
 ## Archive schema
 

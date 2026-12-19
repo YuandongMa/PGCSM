@@ -90,7 +90,17 @@ def parser():
                 p.add_argument("--split", choices=["val", "test"], default="test")
                 p.add_argument("--span", type=scale, default=1.0)
                 p.add_argument("--volume-span", type=scale, default=1.0)
-                p.add_argument("--lpips", action="store_true")
+                p.add_argument(
+                    "--lpips",
+                    action="store_true",
+                    help="Compute three-plane volume LPIPS and separate held-out LPIPS",
+                )
+                p.add_argument(
+                    "--lpips-batch",
+                    type=positive,
+                    default=16,
+                    help="Maximum number of slices per LPIPS forward pass",
+                )
     return root
 
 

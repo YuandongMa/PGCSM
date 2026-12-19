@@ -1,17 +1,34 @@
 """Joint denoising and reprojection objective."""
 
 import json
+from contextlib import contextmanager
 from dataclasses import asdict
 
 import torch
 from torch.utils.data import DataLoader
 
 from .data import Objects, files, read
-from .memory import tss
+from .memory import memory_weights
+from .model import network_precision
 from .physics import render
 
 
-def loss(model, images, geo):
+@contextmanager
+def selection_rng(device, seed):
+    """Keep the random-ranking control from shifting subsequent diffusion draws."""
+    if seed is None:
+        yield
+        return
+    with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
+        if device.type == "cuda":
+            with torch.cuda.device(device):
+                torch.cuda.manual_seed(seed)
+        else:
+            torch.random.default_generator.manual_seed(seed)
+        yield
+
+
+def loss(model, images, geo, *, selection_seed=None):
     c = model.c
     b = len(images)
     pair, clean = images[:, :2], images[:, 2:5]
@@ -19,12 +36,8 @@ def loss(model, images, geo):
     a = model.ab[t, None, None, None]
     noise = torch.randn_like(clean)
     xt = a.sqrt() * clean + (1 - a).sqrt() * noise
-    weights = tss(pair, c)
-    with torch.autocast(
-        images.device.type,
-        dtype=torch.bfloat16,
-        enabled=images.is_cuda and torch.cuda.is_bf16_supported(),
-    ):
+    weights = memory_weights(pair, c)
+    with selection_rng(images.device, selection_seed), network_precision(images.device):
         pred, eps = model.predict(pair, xt, geo, t, weights)
         g = model.decoder(torch.cat([pair, pred], 1), geo[:, :5])
     idx = [0, 1, *range(5, images.size(1))]
@@ -44,15 +57,14 @@ def validate(model, paths, device, seed):
     """Measure held-out MAE with fixed noise without consuming training RNG."""
     model.eval()
     errors = []
-    with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
-        torch.random.default_generator.manual_seed(seed)
-        if device.type == "cuda":
-            with torch.cuda.device(device):
-                torch.cuda.manual_seed(seed)
+    with selection_rng(device, seed):
+        generator = torch.Generator(device=device).manual_seed(seed)
         for path in paths:
             im, geo, _ = read(path, model.c, "val")
             geo = geo.to(device)
-            _, field = model.sample(im[None, :2].to(device), geo[None, :5])
+            _, field = model.sample(
+                im[None, :2].to(device), geo[None, :5], generator=generator
+            )
             pred = render(field[0], geo[5:], model.c)
             errors.append((pred - im[5:].to(device)).abs().mean())
     return torch.stack(errors).mean().item()
@@ -96,6 +108,7 @@ def train(args, model, device, state):
             torch.cuda.set_rng_state(state["gpu"], device)
     settings = dict(
         config=config,
+        parameters=model.parameter_counts(),
         seed=args.seed,
         batch=batch,
         extra=extra,
@@ -113,12 +126,16 @@ def train(args, model, device, state):
             model.train()
             sums = {}
             seen = 0
-            for im, geo in loader:
+            for step, (im, geo) in enumerate(loader):
                 opt.zero_grad(set_to_none=True)
+                selection_seed = None
+                if model.c.mode == "random":
+                    selection_seed = (args.seed + epoch * len(loader) + step) % 2**63
                 total, stats = loss(
                     model,
                     im.to(device, non_blocking=True),
                     geo.to(device, non_blocking=True),
+                    selection_seed=selection_seed,
                 )
                 total.backward()
                 norm = torch.nn.utils.clip_grad_norm_(

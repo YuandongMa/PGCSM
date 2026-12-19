@@ -20,23 +20,74 @@
 
 ## Controlled changes
 
-Copy a JSON preset, change one parameter and train each variant in its own directory. Use matching seeds, splits, timesteps and evaluation ranges.
+Copy a JSON preset and train each variant in its own directory. Use matching seeds, splits, timesteps and evaluation ranges.
 
 | Field | Values |
 | --- | --- |
-| mode | gain, dense, residual, reliable, attention |
-| sensitivity | tss, uniform, gradient |
+| mode | `gain` (PGCSM), `dense`, `attention`, `linear`, `diagonal`, or a Table VI rule below |
+| sensitivity | Weights for M0 in Eq. (7). Choose `tss`, `uniform` or `gradient` |
+| protection_sensitivity | Weights for Hs in Eq. (8). Same choices. Omit or set to `null` to reuse the M0 weights |
 | ratio | Fraction of pairs retained, rounded up |
 | protection, mu | Interference penalty and regularizer |
 | eta0, eta | Initialization and aggregate update scales |
 | lc, lb | Measured and additional projection loss weights |
 | cutoff | Gaussian tail cutoff in standard deviations. Zero disables culling |
 
+For Table V, set `protection` to zero to disable the penalty. A uniform Hs still penalizes drift when `protection` is positive. For example, set `"sensitivity": "tss"`, `"protection_sensitivity": "uniform"` and `"protection": 2` for TSS initialization with uniform protection. Existing configurations keep their shared weights.
+
+For Table VI the following modes select the same number of pairs per head. All positions read the memory.
+
+| Mode | Ranking | Weight |
+| --- | --- | --- |
+| `random` | Uniform random scores | R |
+| `value` | Value norm | R |
+| `residual` | E | R |
+| `reliable` | R E | R |
+| `gain_reliable` | G | R |
+| `gain` | G | R / (R + λh + μ) |
+
+With identical features and reliability, the last two modes select the same indices. For a fixed-input diagnostic, `write(..., inspect=True)` returns indices, coefficients and the per-object, per-head drift in Eq. (8) for the **aggregate** update.
+
 ## Evaluation
 
 Use validation for selection and reserve the test split for final reporting. Fix the seed and noise schedule across variants. Validation samples with an isolated RNG and averages held-out MAE equally across objects. Parallel reductions can introduce floating-point variation. For stricter CPU comparisons set OMP_NUM_THREADS=1 and MKL_NUM_THREADS=1.
 
-Projection PSNR and SSIM average over held-out directions within each object, then over objects. Measured MAE compares reprojected images with the original pair. Volume PSNR uses all voxels, SSIM averages axial slices, and NRMSE divides the error norm by the reference norm. Only objects with reference volumes contribute to volume scores. Specify fixed dynamic ranges with --span and --volume-span. Optional --lpips uses AlexNet with replicated grayscale channels and expects images in [0, span]. The first use may require downloading weights.
+The evaluator stores per-object values in `objects`, valid object counts in `counts` and unweighted object averages in `mean`. The Table II columns map to these keys.
+
+| Key | Definition |
+| --- | --- |
+| `volume_psnr` | A single MSE over all voxels of each aligned 3D volume, converted to dB before averaging objects |
+| `volume_ssim` | Mean 2D SSIM over axial, coronal and sagittal slices, using Gaussian weights with σ = 1.5 |
+| `volume_lpips` | Mean AlexNet LPIPS over the same three stacks with replicated grayscale channels, enabled by `--lpips` |
+| `measured_mae` | Mean absolute difference between the rendered Gaussian field and the two input projections C |
+
+Volume arrays follow [z, y, x] order. Each of the three planes has equal weight. Only objects with a reference volume contribute to the volume scores and to `nrmse`. Exporting an unreferenced grid does not add a score. `heldout_psnr`, `heldout_ssim` and optional `heldout_lpips` use only angles U after the two inputs and three synthesis targets. Each object contributes one average across its held-out angles.
+
+Set `--volume-span` and `--span` to the fixed volume and projection ranges respectively. LPIPS maps intensities in [0, range] to [-1, 1] without per-slice rescaling. AlexNet needs at least 31 pixels per side and may download weights on first use. Lower `--lpips-batch` to reduce memory. Each slice retains the same weight in a partial final batch.
+
+### Migrating to metrics schema 2
+
+The old `psnr`, `ssim` and `lpips` fields referred to held-out projections. Their new names start with `heldout_`. Earlier `volume_ssim` used axial slices alone. Re-run evaluation for every variant on the same split with reference volumes and `--lpips`. Earlier JSON summaries cannot supply the missing planes or volume LPIPS. Checkpoints keep their tensor names and shapes. Evaluation uses a dedicated generator for initial DDIM noise, so enabling LPIPS no longer changes the noise draws. Inference and validation now use the training precision policy on supported CUDA devices.
+
+## Model size and timing
+
+```bash
+python -m pgcsm.benchmark --config configs/paper.json
+python -m pgcsm.benchmark --config configs/paper.json --mode attention
+python -m pgcsm.benchmark --ckpt runs/paper/best.pt --input pair.npz \
+  --device cuda --seed 42 --warmup 3 --repeats 10
+```
+
+The command counts the instantiated model including the decoder. `registered` includes every parameter saved with the architecture. `active` excludes the unused reliability modules in full and linear attention. Both counts and a component breakdown are also recorded in `run.json` and `metrics.json`.
+
+| Interaction in this release | Registered | Active |
+| --- | ---: | ---: |
+| `gain`, `diagonal`, `dense` | 51,088,405 | 51,088,405 |
+| `attention`, `linear` | 51,088,405 | 50,691,337 |
+
+These counts apply to the public `configs/paper.json` architecture with full-channel 3 × 3 local convolutions and 4× FFNs. They differ from the parameter totals in Table IX. Use the counts from the actual checkpoint for comparisons. `diagonal` uses only the diagonal of Hs. The linear baseline uses the normalized ELU + 1 kernel. `--mode` applies only to fresh models built from a configuration.
+
+Timing requires an inference pair. Use one trained checkpoint per mode and identical inputs, hardware and settings. Batch size is one. `total_s` covers device-resident input preprocessing through the final Gaussian set, excluding file I/O, voxel sampling and projection. `block_ms` measures the full block at zero-based index layers // 2 using its last DDIM step inputs. The benchmark averages synchronized measurements after warmup and reports the maximum CUDA peak allocation in bytes across full runs. CPU runs report a null peak. The output records precision and the configured DDIM step count.
 
 ## Implementation choices
 

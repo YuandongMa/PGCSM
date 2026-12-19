@@ -54,7 +54,26 @@ pgcsm eval --ckpt runs/paper/best.pt --data data --split test \
   --span 1 --volume-span 1 --out runs/test
 ```
 
-Each `*_result.npz` contains the Gaussian parameters, synthesized views, calibrated geometry and rendered projections. Specify `--grid` to export a volume. Evaluation uses the reference grid when available and writes per-object scores and their mean to `metrics.json`.
+Each `*_result.npz` contains the Gaussian parameters, synthesized views, calibrated geometry and rendered projections. Specify `--grid` to export a volume. Evaluation uses the reference grid when available and writes per-object scores, valid object counts and means to `metrics.json`.
+
+For all four Table II metrics, install the LPIPS extra and supply reference volumes. Keep both intensity ranges fixed within a dataset. The commands below assume unit ranges.
+
+```bash
+python -m pip install -e ".[lpips]"
+pgcsm eval --ckpt runs/paper/best.pt --data data --split test --seed 42 \
+  --span 1 --volume-span 1 --lpips --lpips-batch 16 --out runs/test_v2
+```
+
+Read `volume_psnr`, `volume_ssim`, `volume_lpips` and `measured_mae` from `mean`. SSIM and LPIPS cover axial, coronal and sagittal slices. Scores named `heldout_*` evaluate projections at other angles. **Re-evaluate older results** before using them for Table II. See [metric definitions and migration](docs/experiments.md#evaluation).
+
+To inspect a configuration or time a checkpoint on a calibrated pair, use the [benchmark](docs/experiments.md#model-size-and-timing).
+
+```bash
+python -m pgcsm.benchmark --config configs/paper.json
+python -m pgcsm.benchmark --ckpt runs/paper/best.pt --input pair.npz
+```
+
+The following example reads a central slice from the demo output.
 
 ```python
 import numpy as np

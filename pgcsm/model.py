@@ -7,8 +7,19 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from .memory import Memory, tss
+from .memory import Memory, memory_weights
 from .physics import Decoder
+
+
+def use_bf16(device):
+    if device.type != "cuda":
+        return False
+    with torch.cuda.device(device):
+        return torch.cuda.is_bf16_supported()
+
+
+def network_precision(device):
+    return torch.autocast(device.type, dtype=torch.bfloat16, enabled=use_bf16(device))
 
 
 @dataclass
@@ -34,6 +45,7 @@ class Config:
     intensity: str = "linear"
     scale: float = 1.0
     cutoff: float = 5.0
+    protection_sensitivity: str | None = None
 
     def __post_init__(self):
         for name in (
@@ -75,14 +87,27 @@ class Config:
                 or (x == 0 and name in ("mu", "eps", "scale"))
             ):
                 raise ValueError(f"Invalid {name} = {x}")
-        if self.mode not in {"gain", "dense", "attention", "residual", "reliable"}:
+        if self.mode not in {
+            "gain",
+            "dense",
+            "attention",
+            "residual",
+            "reliable",
+            "linear",
+            "diagonal",
+            "gain_reliable",
+            "random",
+            "value",
+        }:
             raise ValueError(f"Unknown memory mode {self.mode}")
-        if self.sensitivity not in {
-            "tss",
-            "gradient",
-            "uniform",
-        } or self.intensity not in {"linear", "inverted", "transmission"}:
-            raise ValueError("Unknown sensitivity or intensity setting")
+        kinds = {"tss", "gradient", "uniform"}
+        if self.sensitivity not in kinds or (
+            self.protection_sensitivity is not None
+            and self.protection_sensitivity not in kinds
+        ):
+            raise ValueError("Unknown sensitivity setting")
+        if self.intensity not in {"linear", "inverted", "transmission"}:
+            raise ValueError("Unknown intensity setting")
 
 
 def tiny():
@@ -144,6 +169,26 @@ class PGCSM(nn.Module):
             ).float(),
         )
 
+    def parameter_counts(self):
+        """Count model tensors once, including the decoder and learned positions."""
+        groups = {}
+        for name, param in self.named_parameters():
+            key = name.split(".", 1)[0]
+            groups[key] = groups.get(key, 0) + param.numel()
+        registered = sum(groups.values())
+        # Retain reliability modules in attention checkpoints for strict loading.
+        skipped = 0
+        if self.c.mode in ("attention", "linear"):
+            for block in self.blocks:
+                mem = block.mem
+                for module in (mem.kv, mem.time, mem.kind, mem.g):
+                    skipped += sum(p.numel() for p in module.parameters())
+        return dict(
+            registered=registered,
+            active=registered - skipped,
+            registered_by_component=groups,
+        )
+
     def noise(self, images, geo, t, w):
         c = self.c
         b = len(images)
@@ -177,14 +222,15 @@ class PGCSM(nn.Module):
         return (x - (1 - a).sqrt() * eps) / a.sqrt(), eps
 
     @torch.no_grad()
-    def sample(self, pair, geo):
+    def sample(self, pair, geo, *, generator=None):
         c = self.c
-        w = tss(pair, c)
-        x = pair.new_empty(len(pair), 3, c.size, c.size).normal_()
+        w = memory_weights(pair, c)
+        x = pair.new_empty(len(pair), 3, c.size, c.size).normal_(generator=generator)
         times = torch.linspace(c.steps, 0, c.ddim + 1).round().long().tolist()
-        for i, j in zip(times, times[1:]):
-            clean, eps = self.predict(
-                pair, x, geo, pair.new_full((len(pair),), i, dtype=torch.long), w
-            )
-            x = self.ab[j].sqrt() * clean + (1 - self.ab[j]).sqrt() * eps
-        return x, self.decoder(torch.cat([pair, x], 1), geo[:, :5])
+        with network_precision(pair.device):
+            for i, j in zip(times, times[1:]):
+                clean, eps = self.predict(
+                    pair, x, geo, pair.new_full((len(pair),), i, dtype=torch.long), w
+                )
+                x = self.ab[j].sqrt() * clean + (1 - self.ab[j]).sqrt() * eps
+            return x, self.decoder(torch.cat([pair, x], 1), geo[:, :5])
